@@ -19,14 +19,14 @@ class Y86Simulator:
             8: "r8", 9: "r9", 10: "r10", 11: "r11", 12: "r12", 13: "r13", 14: "r14"
         }
         self.mem_size = mem_size
-        self.memory = bytearray(mem_size)
-        self.PC = 0
-        self.STAT = AOK
+        self.memory = bytearray(mem_size)#一排可修改的字节，初始值都是0，模拟内存
+        self.PC = 0#第一轮从地址0开始取指
+        self.STAT = AOK#初始状态允许运行
         
-        self.REG = {i: 0 for i in range(15)}
-        self.REG[RNONE] = 0 
+        self.REG = {i: 0 for i in range(15)}#初始化寄存器文件，所有寄存器初始值为0，寄存器编号为0~14
+        self.REG[RNONE] = 0 #RNONE寄存器编号为15，表示没有寄存器，值始终为0
         
-        self.CC = {"ZF": 1, "SF": 0, "OF": 0}
+        self.CC = {"ZF": 1, "SF": 0, "OF": 0}#初始化条件码寄存器，ZF=1表示上一次运算结果为0，SF=0表示上一次运算结果为非负数，OF=0表示上一次运算没有溢出
         
         # CPU 内部暂存器 / 数据通路状态变量 (用于在多周期状态机的各阶段间传递当前指令的数据)
         self.icode = I_NOP
@@ -98,7 +98,7 @@ class Y86Simulator:
         """
         取指阶段 (Fetch)
         任务:
-        1. 从 self.PC 指向的内存地址读取指令字节 (icode 和 ifun)。
+        1. 从 self.PC 指向的内存地址读取指令字节 (icode 和 ifun)。#指令类别编码、指令子功能编码
            如果内存地址非法，将 self.STAT 置为 ADR 并 return。
         2. 验证 icode 的合法性。如果不属于标准指令集，将 self.STAT 置为 INS 并 return。
            如果遇到 halt 指令，将 self.STAT 置为 HLT 并 return。
@@ -109,18 +109,43 @@ class Y86Simulator:
         
         提示: 使用 read_mem(addr, size) 读取内存。注意更新地址偏移量。
         """
-        if self.PC < 0 or self.PC >= self.mem_size:
+        if self.PC < 0 or self.PC >= self.mem_size:#检查首字节地址是否越界
             self.STAT = ADR
             return
             
-        byte0 = self.read_mem(self.PC, 1)
-        if self.STAT != AOK: return
+        byte0 = self.read_mem(self.PC, 1)#从PC指向的地址读取一字节数据，把读到的值赋值给byte0
+        if self.STAT != AOK: return#如果机器状态不是all ok，说明读取内存失败，直接返回。如果地址越界状态会变成ADR，后续逻辑不再执行。排除了首字节正常但后续字节越界的情况。
         
         # 已经为你提取出了当前指令的操作码，请保留下方两条赋值，继续向下实现
         self.icode = byte0 >> 4
         self.ifun = byte0 & 0x0F
         
         # TODO: 请在此处实现取指阶段的完整逻辑
+        if self.icode == I_HALT:
+            self.STAT = HLT
+            return
+        if self.icode < 0 or self.icode > 11:
+            self.STAT = INS
+            return
+        pos = self.PC + 1
+        need_reg = self.icode in (I_RRMOVQ, I_IRMOVQ, I_RMMOVQ, I_MRMOVQ, I_ALU, I_PUSHQ, I_POPQ)
+        need_valC = self.icode in (I_IRMOVQ, I_RMMOVQ, I_MRMOVQ, I_JMP, I_CALL)
+        self.rA = RNONE
+        self.rB = RNONE
+        self.valC = 0
+        if need_reg:
+            reg_byte = self.read_mem(pos, 1)
+            if self.STAT != AOK:
+                return
+            self.rA = reg_byte >> 4
+            self.rB = reg_byte & 0x0F
+            pos += 1
+        if need_valC:
+            self.valC = self.read_mem(pos, 8)
+            if self.STAT != AOK:
+                return
+            pos += 8
+        self.valP = pos
         pass
 
     def decode(self):
@@ -136,6 +161,26 @@ class Y86Simulator:
         srcB = RNONE
         
         # TODO: 请在此处实现译码阶段的完整逻辑，正确设置 srcA 和 srcB，并读取赋值给 valA 和 valB
+        if self.icode == I_RRMOVQ:
+            srcA = self.rA
+        elif self.icode == I_ALU:
+            srcA = self.rA
+            srcB = self.rB
+        elif self.icode == I_RMMOVQ:
+            srcA = self.rA
+            srcB = self.rB
+        elif self.icode == I_MRMOVQ:
+            srcB = self.rB
+        elif self.icode == I_PUSHQ:
+            srcA = self.rA
+            srcB = RSP
+        elif self.icode == I_CALL:
+            srcB = RSP
+        elif self.icode in (I_POPQ, I_RET):
+            srcA = RSP
+            srcB = RSP
+        self.valA = self.REG[srcA]
+        self.valB = self.REG[srcB]
         pass
 
     def execute(self):
@@ -162,6 +207,38 @@ class Y86Simulator:
         aluB = 0
         
         # TODO: 请在此处实现执行阶段的完整逻辑，包含 ALU 运算、条件码更新和分支跳转判定
+        if self.icode == I_IRMOVQ:
+            self.valE = self.valC
+        elif self.icode == I_RRMOVQ:
+            self.valE = self.valA
+            self.Cnd = self.check_cond(self.ifun)
+        elif self.icode == I_ALU:
+            a = self.valA
+            b = self.valB
+            overflow = False
+            if self.ifun == 0:  # addq
+                result = self.to_signed64(b) + self.to_signed64(a)
+                overflow = not(-(1<<63) <= result < (1<<63))
+            elif self.ifun == 1:  # subq
+                result = self.to_signed64(b) - self.to_signed64(a)
+                overflow = not(-(1<<63) <= result < (1<<63))
+            elif self.ifun == 2:  # andq
+                result = b & a
+            else:  # xorq
+                result = b ^ a
+            self.valE = self.uint64(result)
+            self.CC["ZF"] = int(self.valE == 0)
+            self.CC["SF"] = int((self.valE >> 63) & 1)
+            self.CC["OF"] = int(overflow)#以上数学结果理解？
+
+        elif self.icode == I_JMP:
+            self.Cnd = self.check_cond(self.ifun)
+        elif self.icode in (I_RMMOVQ, I_MRMOVQ):
+            self.valE = self.uint64(self.valB + self.valC)
+        elif self.icode in (I_PUSHQ, I_CALL):
+            self.valE = self.uint64(self.valB - 8)
+        elif self.icode in (I_POPQ, I_RET):
+            self.valE = self.uint64(self.valB + 8)
         pass
 
     def memory_stage(self):
@@ -178,6 +255,16 @@ class Y86Simulator:
         self.valM = 0
         
         # TODO: 请在此处实现访存阶段的完整读写逻辑
+        if self.icode == I_RMMOVQ:
+            self.write_mem(self.valE, 8, self.valA)
+        elif self.icode == I_MRMOVQ:
+            self.valM = self.read_mem(self.valE, 8)
+        elif self.icode == I_PUSHQ:
+            self.write_mem(self.valE, 8, self.valA)
+        elif self.icode == I_CALL:
+            self.write_mem(self.valE, 8, self.valP)
+        elif self.icode in (I_POPQ, I_RET):
+            self.valM = self.read_mem(self.valA, 8)
         pass
 
     def write_back(self):
@@ -195,6 +282,24 @@ class Y86Simulator:
         dstM = RNONE
         
         # TODO: 请在此处实现寄存器写回的完整逻辑
+        if self.icode == I_IRMOVQ:
+            dstE = self.rB
+        elif self.icode == I_RRMOVQ and self.Cnd:
+            dstE = self.rB
+        elif self.icode == I_ALU:
+            dstE = self.rB
+        elif self.icode == I_MRMOVQ:
+            dstM = self.rA
+        elif self.icode == I_POPQ:
+            dstM = self.rA
+            dstE = RSP
+        elif self.icode in (I_PUSHQ,I_CALL,I_RET):
+            dstE = RSP
+    
+        if dstE != RNONE:
+            self.REG[dstE] = self.valE
+        if dstM != RNONE:
+            self.REG[dstM] = self.valM
         pass
 
     def update_pc(self):
@@ -208,6 +313,14 @@ class Y86Simulator:
         - 其它默认情况：PC 顺序更新为下一条指令的地址 (valP)。
         """
         # TODO: 请在此处实现 PC 更新逻辑
+        if self.icode == I_CALL:
+            self.PC = self.valC
+        elif self.icode == I_JMP and self.Cnd:
+            self.PC = self.valC#valC不是立即数吗？在哪里存了目标地址？
+        elif self.icode == I_RET:
+            self.PC = self.valM
+        else:
+            self.PC = self.valP
         pass
 
     # ---------------- JSON 序列化输出 ----------------
@@ -247,28 +360,27 @@ class Y86Simulator:
 
     def run(self):
         """主循环：时钟步进"""
-        while self.STAT == AOK:
-            self.fetch()
-            if self.STAT != AOK: 
+        while self.STAT == AOK:#机器正常时，开始处理指令
+            self.fetch()#先从当前PC指向的内存中取出指令
+            if self.STAT != AOK: #如果取指阶段出现异常，直接输出状态并退出
+                self.dump_state()#此处记录终止时的状态
+                break
+                
+            self.decode()#译码阶段，读取寄存器值
+            self.execute()#执行阶段，进行ALU运算和条件判断
+            self.memory_stage()#访存阶段，进行内存读写
+            self.write_back()#写回阶段，将结果写入寄存器
+            
+            if self.STAT != AOK: #第二次检验在写回之后，不再更新PC
                 self.dump_state()
                 break
                 
-            self.decode()
-            self.execute()
-            self.memory_stage()
+            self.update_pc()#更新PC，准备下一条指令的取指
+            self.dump_state()#记录当前周期的状态
             
-            self.write_back()
-            
-            if self.STAT != AOK: 
-                self.dump_state()
-                break
-                
-            self.update_pc()
-            self.dump_state()
-            
-        print(json.dumps(self.trace, indent=4))
+        print(json.dumps(self.trace, indent=4))#将整个执行过程的状态序列化为JSON快照输出
 
-if __name__ == "__main__":
-    sim = Y86Simulator()
-    sim.load_program(sys.stdin)
-    sim.run()
+if __name__ == "__main__":#仅当直接运行本文件时，才执行以下代码
+    sim = Y86Simulator()#创建模拟器实例
+    sim.load_program(sys.stdin)#从标准输入读取.yo程序并加载字节到内存中
+    sim.run()#运行模拟器，执行程序并输出状态序列化结果
