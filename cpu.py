@@ -3,14 +3,14 @@ import json
 import struct
 
 # --- 常量定义 ---
-AOK, HLT, ADR, INS = 1, 2, 3, 4
+AOK, HLT, ADR, INS = 1, 2, 3, 4#状态码
 
 RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI = 0, 1, 2, 3, 4, 5, 6, 7
-R8, R9, R10, R11, R12, R13, R14, RNONE = 8, 9, 10, 11, 12, 13, 14, 15
+R8, R9, R10, R11, R12, R13, R14, RNONE = 8, 9, 10, 11, 12, 13, 14, 15#寄存器
 
 I_HALT, I_NOP, I_RRMOVQ, I_IRMOVQ = 0, 1, 2, 3
 I_RMMOVQ, I_MRMOVQ, I_ALU, I_JMP = 4, 5, 6, 7
-I_CALL, I_RET, I_PUSHQ, I_POPQ = 8, 9, 10, 11
+I_CALL, I_RET, I_PUSHQ, I_POPQ = 8, 9, 10, 11#指令类别编码
 
 class Y86Simulator:
     def __init__(self, mem_size=8192):
@@ -117,22 +117,28 @@ class Y86Simulator:
         if self.STAT != AOK: return#如果机器状态不是all ok，说明读取内存失败，直接返回。如果地址越界状态会变成ADR，后续逻辑不再执行。排除了首字节正常但后续字节越界的情况。
         
         # 已经为你提取出了当前指令的操作码，请保留下方两条赋值，继续向下实现
-        self.icode = byte0 >> 4
-        self.ifun = byte0 & 0x0F
+        self.icode = byte0 >> 4#取高4位作为指令类别编码
+        self.ifun = byte0 & 0x0F#取低4位作为指令子功能编码
         
         # TODO: 请在此处实现取指阶段的完整逻辑
-        if self.icode == I_HALT:
+        if self.icode == I_HALT:#如果是halt指令，直接将状态码STAT置为HLT并返回
             self.STAT = HLT
             return
-        if self.icode < 0 or self.icode > 11:
+        if self.icode < 0 or self.icode > 11:#处理非法指令的情况，如果icode不在合法范围内，将状态码STAT置为INS并返回
             self.STAT = INS
             return
-        pos = self.PC + 1
+        if self.icode == I_ALU and self.ifun not in (0, 1, 2, 3):#处理非法的ALU子功能码情况，如果是ALU指令但ifun不在合法范围内，将状态码STAT置为INS并返回
+            self.STAT = INS
+            return
+        
         need_reg = self.icode in (I_RRMOVQ, I_IRMOVQ, I_RMMOVQ, I_MRMOVQ, I_ALU, I_PUSHQ, I_POPQ)
         need_valC = self.icode in (I_IRMOVQ, I_RMMOVQ, I_MRMOVQ, I_JMP, I_CALL)
+
         self.rA = RNONE
         self.rB = RNONE
-        self.valC = 0
+        self.valC = 0        
+        pos = self.PC + 1
+
         if need_reg:
             reg_byte = self.read_mem(pos, 1)
             if self.STAT != AOK:
@@ -146,7 +152,6 @@ class Y86Simulator:
                 return
             pos += 8
         self.valP = pos
-        pass
 
     def decode(self):
         """
@@ -163,25 +168,27 @@ class Y86Simulator:
         # TODO: 请在此处实现译码阶段的完整逻辑，正确设置 srcA 和 srcB，并读取赋值给 valA 和 valB
         if self.icode == I_RRMOVQ:
             srcA = self.rA
-        elif self.icode == I_ALU:
-            srcA = self.rA
-            srcB = self.rB
         elif self.icode == I_RMMOVQ:
             srcA = self.rA
             srcB = self.rB
         elif self.icode == I_MRMOVQ:
             srcB = self.rB
+        elif self.icode == I_ALU:
+            srcA = self.rA
+            srcB = self.rB
         elif self.icode == I_PUSHQ:
             srcA = self.rA
+            srcB = RSP#栈指针寄存器
+        elif self.icode == I_POPQ:
+            srcA = RSP
             srcB = RSP
         elif self.icode == I_CALL:
             srcB = RSP
-        elif self.icode in (I_POPQ, I_RET):
+        elif self.icode == I_RET:
             srcA = RSP
             srcB = RSP
         self.valA = self.REG[srcA]
         self.valB = self.REG[srcB]
-        pass
 
     def execute(self):
         """
@@ -217,19 +224,19 @@ class Y86Simulator:
             b = self.valB
             overflow = False
             if self.ifun == 0:  # addq
-                result = self.to_signed64(b) + self.to_signed64(a)
+                result = self.sign_extend(b) + self.sign_extend(a)
                 overflow = not(-(1<<63) <= result < (1<<63))
             elif self.ifun == 1:  # subq
-                result = self.to_signed64(b) - self.to_signed64(a)
+                result = self.sign_extend(b) - self.sign_extend(a)
                 overflow = not(-(1<<63) <= result < (1<<63))
-            elif self.ifun == 2:  # andq
+            elif self.ifun == 2:  # andq,按位与
                 result = b & a
-            else:  # xorq
+            elif self.ifun == 3:  # xorq，按位异或
                 result = b ^ a
             self.valE = self.uint64(result)
-            self.CC["ZF"] = int(self.valE == 0)
-            self.CC["SF"] = int((self.valE >> 63) & 1)
-            self.CC["OF"] = int(overflow)#以上数学结果理解？
+            self.CC["ZF"] = int(self.valE == 0)#zero flag
+            self.CC["SF"] = int((self.valE >> 63) & 1)#sign flag
+            self.CC["OF"] = int(overflow)#overflow flag
 
         elif self.icode == I_JMP:
             self.Cnd = self.check_cond(self.ifun)
@@ -239,7 +246,6 @@ class Y86Simulator:
             self.valE = self.uint64(self.valB - 8)
         elif self.icode in (I_POPQ, I_RET):
             self.valE = self.uint64(self.valB + 8)
-        pass
 
     def memory_stage(self):
         """
@@ -257,15 +263,14 @@ class Y86Simulator:
         # TODO: 请在此处实现访存阶段的完整读写逻辑
         if self.icode == I_RMMOVQ:
             self.write_mem(self.valE, 8, self.valA)
-        elif self.icode == I_MRMOVQ:
-            self.valM = self.read_mem(self.valE, 8)
         elif self.icode == I_PUSHQ:
             self.write_mem(self.valE, 8, self.valA)
         elif self.icode == I_CALL:
             self.write_mem(self.valE, 8, self.valP)
+        elif self.icode == I_MRMOVQ:
+            self.valM = self.read_mem(self.valE, 8)
         elif self.icode in (I_POPQ, I_RET):
-            self.valM = self.read_mem(self.valA, 8)
-        pass
+            self.valM = self.read_mem(self.valA, 8)#valA是旧栈顶的地址，此处读出旧栈顶的值
 
     def write_back(self):
         """
@@ -286,10 +291,10 @@ class Y86Simulator:
             dstE = self.rB
         elif self.icode == I_RRMOVQ and self.Cnd:
             dstE = self.rB
-        elif self.icode == I_ALU:
-            dstE = self.rB
         elif self.icode == I_MRMOVQ:
             dstM = self.rA
+        elif self.icode == I_ALU:
+            dstE = self.rB
         elif self.icode == I_POPQ:
             dstM = self.rA
             dstE = RSP
@@ -299,8 +304,7 @@ class Y86Simulator:
         if dstE != RNONE:
             self.REG[dstE] = self.valE
         if dstM != RNONE:
-            self.REG[dstM] = self.valM
-        pass
+            self.REG[dstM] = self.valM#valM后写，保证从内存读出的值覆盖掉运算得出的valE
 
     def update_pc(self):
         """
@@ -315,13 +319,12 @@ class Y86Simulator:
         # TODO: 请在此处实现 PC 更新逻辑
         if self.icode == I_CALL:
             self.PC = self.valC
-        elif self.icode == I_JMP and self.Cnd:
-            self.PC = self.valC#valC不是立即数吗？在哪里存了目标地址？
         elif self.icode == I_RET:
-            self.PC = self.valM
+            self.PC = self.valM    
+        elif self.icode == I_JMP and self.Cnd:
+            self.PC = self.valC
         else:
             self.PC = self.valP
-        pass
 
     # ---------------- JSON 序列化输出 ----------------
     def dump_state(self):
